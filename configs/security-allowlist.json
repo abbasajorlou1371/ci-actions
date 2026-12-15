@@ -1,0 +1,26 @@
+{
+  "semgrep": [
+    {
+      "rule": "go.lang.security.audit.crypto.use_of_weak_crypto.use-of-sha1",
+      "paths": [
+        "internal/infrastructure/security/signed.go",
+        "internal/infrastructure/security/laravel_cookie.go",
+        "internal/infrastructure/security/breached.go"
+      ],
+      "lines": [53, 135, 34],
+      "reason": "SHA-1 is required for Laravel verification/session interoperability and the Have I Been Pwned k-anonymity lookup; it is not used for password storage or standalone signatures."
+    },
+    {
+      "rule": "go.lang.security.audit.net.cookie-missing-httponly.cookie-missing-httponly",
+      "paths": ["internal/transport/httpapi/web_contracts.go"],
+      "lines": [165],
+      "reason": "XSRF-TOKEN is intentionally JavaScript-readable for the double-submit CSRF contract; the HttpOnly session cookie remains protected."
+    },
+    {
+      "rule": "go.lang.security.injection.open-redirect.open-redirect",
+      "paths": ["internal/transport/httpapi/oauth.go"],
+      "lines": [179],
+      "reason": "OAuth callback targets are validated against the registered client redirect URI before the response is emitted."
+    }
+  ]
+}

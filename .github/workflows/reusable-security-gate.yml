@@ -74,6 +74,7 @@ jobs:
         uses: ./_ci_actions/actions/scan-sast
         with:
           custom_rules_path: _ci_actions/configs/semgrep-custom-rules.yml
+          allowlist_path: _ci_actions/configs/security-allowlist.json
 
   scan-deps:
     runs-on: ubuntu-latest

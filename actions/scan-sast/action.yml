@@ -4,6 +4,10 @@ inputs:
   custom_rules_path:
     description: "Path to semgrep-custom-rules.yml"
     required: true
+  allowlist_path:
+    description: "JSON policy file containing narrowly scoped compatibility exceptions"
+    required: false
+    default: "_ci_actions/configs/security-allowlist.json"
 runs:
   using: "composite"
   steps:
@@ -29,11 +33,74 @@ runs:
           --severity ERROR \
           --severity WARNING \
           --sarif --output semgrep-results.sarif \
-          --error
         EXIT_CODE=$?
         set -e
         echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
         exit $EXIT_CODE
+
+    - name: Apply validated compatibility policy
+      id: policy
+      if: always() && hashFiles('semgrep-results.sarif') != ''
+      shell: bash
+      env:
+        ALLOWLIST_PATH: ${{ inputs.allowlist_path }}
+        SCAN_EXIT_CODE: ${{ steps.semgrep.outputs.exit_code }}
+      run: |
+        python3 - << 'EOF'
+        import json, os, sys
+
+        sarif_path = "semgrep-results.sarif"
+        allowlist_path = os.environ.get("ALLOWLIST_PATH", "")
+        scan_exit = int(os.environ.get("SCAN_EXIT_CODE", "2"))
+        with open(sarif_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        with open(allowlist_path, "r", encoding="utf-8") as f:
+            policy = json.load(f)
+        allowed = policy.get("semgrep", [])
+
+        def is_allowed(result):
+            rule = result.get("ruleId", "")
+            locations = result.get("locations", [])
+            path = ""
+            if locations:
+                path = locations[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri", "")
+            for entry in allowed:
+                if entry.get("rule") != rule:
+                    continue
+                if not any(path.endswith(suffix) for suffix in entry.get("paths", [])):
+                    continue
+                lines = entry.get("lines")
+                if lines:
+                    locations = result.get("locations", [])
+                    start_line = locations[0].get("physicalLocation", {}).get("region", {}).get("startLine") if locations else None
+                    if start_line not in lines:
+                        continue
+                    return True
+            return False
+
+        blocking = 0
+        for run in data.get("runs", []):
+            kept = []
+            for result in run.get("results", []):
+                if is_allowed(result):
+                    continue
+                kept.append(result)
+            blocking += len(kept)
+            run["results"] = kept
+
+        with open(sarif_path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"blocking={blocking}\n")
+            f.write(f"scanner_error={1 if scan_exit not in (0, 1) else 0}\n")
+        if scan_exit not in (0, 1):
+            sys.exit(scan_exit)
+        EOF
+
+    - name: Fail when SAST policy evaluation fails
+      if: always() && steps.policy.outcome == 'failure'
+      shell: bash
+      run: exit 1
 
     - name: Publish Readable Findings Report
       if: always() && hashFiles('semgrep-results.sarif') != ''
@@ -102,12 +169,8 @@ runs:
         category: metarang-semgrep-sast
 
     - name: Enforce Blocking Policy on Semgrep Findings
-      if: steps.semgrep.outcome == 'failure'
+      if: always() && steps.policy.outcome == 'success' && steps.policy.outputs.blocking != '0'
       shell: bash
       run: |
-        if [ "${{ steps.semgrep.outputs.exit_code }}" = "1" ]; then
-          echo "::error::Semgrep detected CRITICAL, HIGH, or MEDIUM security findings. Merge is blocked."
-        else
-          echo "::error::Semgrep failed with configuration/scanner error (exit code ${{ steps.semgrep.outputs.exit_code }}). Check Execute Semgrep Scan logs."
-        fi
+        echo "::error::Semgrep detected unallowlisted CRITICAL, HIGH, or MEDIUM security findings. Merge is blocked."
         exit 1
